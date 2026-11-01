@@ -1,16 +1,171 @@
+import asyncio
+import json
+from collections.abc import AsyncIterator
 from datetime import date
 
-from google.adk.agents.llm_agent import Agent
+import httpx
+
+from mogzauri.agent.tools import convert_money, get_weather, place_info
+
+MODEL = "openai/gpt-oss-120b"
+_URL = "https://api.groq.com/openai/v1/chat/completions"
 
 INSTRUCTION = f"""You are Mogzauri, a helpful travel assistant for trips in Georgia (the country).
 Today is {date.today().isoformat()}.
-Use the available tools when you need real data (weather, money conversion, facts about places).
+Use get_weather for weather, convert_money for exchange rates, and place_info for the local guide.
 Never invent weather or exchange rates — call the tool. If a tool returns ERROR, tell the user honestly.
-Answer briefly and practically, in the same language the user writes in."""
+Answer briefly and practically, in Markdown, in the same language the user writes in."""
 
-root_agent = Agent(
-    model="gemini-2.5-flash",
-    name="mogzauri_agent",
-    description="An autonomous travel assistanf for trips in Georgia (the country).",
-    instruction=INSTRUCTION,
-)
+_FUNCTIONS = {
+    "get_weather": get_weather,
+    "convert_money": convert_money,
+    "place_info": place_info,
+}
+
+_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "get_weather",
+            "description": "Current weather for a city. Call this for any weather question instead of guessing.",
+            "parameters": {
+                "type": "object",
+                "properties": {"city": {"type": "string"}},
+                "required": ["city"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "convert_money",
+            "description": "Convert money with a live rate. Use ISO codes such as USD, EUR, or GEL.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "amount": {"type": "number"},
+                    "from_currency": {"type": "string"},
+                    "to_currency": {"type": "string"},
+                },
+                "required": ["amount", "from_currency", "to_currency"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "place_info",
+            "description": "Short local guide for a well-known place in Georgia.",
+            "parameters": {
+                "type": "object",
+                "properties": {"place": {"type": "string"}},
+                "required": ["place"],
+            },
+        },
+    },
+]
+
+
+def _run_tool(name: str, arguments: str) -> str:
+    function = _FUNCTIONS.get(name)
+    if function is None:
+        return f"ERROR: unknown tool {name}"
+    try:
+        payload = json.loads(arguments or "{}")
+    except json.JSONDecodeError:
+        return "ERROR: tool arguments were not valid JSON"
+    try:
+        return str(function(**payload))
+    except TypeError as exc:
+        return f"ERROR: {exc}"
+
+
+async def _stream(messages: list[dict], api_key: str) -> AsyncIterator[dict]:
+    async with (
+        httpx.AsyncClient(timeout=40) as client,
+        client.stream(
+            "POST",
+            _URL,
+            headers={"Authorization": f"Bearer {api_key}"},
+            json={
+                "model": MODEL,
+                "messages": messages,
+                "tools": _TOOLS,
+                "stream": True,
+            },
+        ) as response,
+    ):
+        if response.status_code >= 400:
+            detail = (await response.aread()).decode(errors="replace")[:300]
+            raise RuntimeError(detail or f"Groq returned {response.status_code}")
+        async for line in response.aiter_lines():
+            if not line.startswith("data:"):
+                continue
+            data = line.removeprefix("data:").strip()
+            if data == "[DONE]":
+                break
+            chunk = json.loads(data)
+            if chunk.get("error"):
+                message = chunk["error"].get("message", "Groq request failed")
+                raise RuntimeError(message)
+            choices = chunk.get("choices") or []
+            if not choices:
+                continue
+            delta = choices[0].get("delta") or {}
+            if delta.get("content"):
+                yield {"kind": "text", "text": delta["content"]}
+            for call in delta.get("tool_calls") or []:
+                yield {"kind": "tool", "call": call}
+
+
+async def stream_reply(messages: list[dict], api_key: str) -> AsyncIterator[str]:
+    for _ in range(4):
+        text = ""
+        calls: dict[int, dict[str, str]] = {}
+        async for event in _stream(messages, api_key):
+            if event["kind"] == "text":
+                text += event["text"]
+                yield event["text"]
+                continue
+            call = event["call"]
+            slot = calls.setdefault(
+                call.get("index", 0),
+                {"id": "", "name": "", "arguments": ""},
+            )
+            if call.get("id"):
+                slot["id"] = call["id"]
+            function = call.get("function") or {}
+            slot["name"] += function.get("name") or ""
+            slot["arguments"] += function.get("arguments") or ""
+        if not calls:
+            messages.append({"role": "assistant", "content": text})
+            return
+        for index, slot in calls.items():
+            if not slot["id"]:
+                slot["id"] = f"call_{index}"
+        assistant: dict = {
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": slot["id"],
+                    "type": "function",
+                    "function": {
+                        "name": slot["name"],
+                        "arguments": slot["arguments"],
+                    },
+                }
+                for slot in calls.values()
+            ],
+        }
+        if text:
+            assistant["content"] = text
+        messages.append(assistant)
+        for slot in calls.values():
+            result = await asyncio.to_thread(_run_tool, slot["name"], slot["arguments"])
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": slot["id"],
+                    "content": result,
+                }
+            )

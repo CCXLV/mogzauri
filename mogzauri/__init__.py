@@ -1,2 +1,4 @@
 def main() -> None:
-    print("Hello from mogzauri!")
+    import uvicorn
+
+    uvicorn.run("mogzauri.app:app", host="127.0.0.1", port=8000)

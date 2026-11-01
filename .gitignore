@@ -11,5 +11,8 @@ wheels/
 
 .ruff_cache
 
+web/node_modules/
+web/dist/
+
 .env*
 !.env.example
