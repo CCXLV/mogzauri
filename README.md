@@ -4,7 +4,7 @@
 
 **ავტორები:** დავით ნებერიძე (d.neberidze23@sangu.edu.ge), გიორგი მერებაშვილი (mereba2627@gmail.com)
 
-**მოდელი:** `openai/gpt-oss-120b` Groq API-ით. მეორე ეტაპზე ლოკალურ მოდელზე გადავალთ.
+**მოდელი:** `openai/gpt-oss-120b` Groq API-ით. 
 
 ## PEAS
 
