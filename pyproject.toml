@@ -5,12 +5,13 @@ build-backend = "uv_build"
 [project]
 name = "mogzauri"
 version = "0.1.0"
-description = "Add your description here"
+description = "LLM-based travel assistant agent for trips in Georgia"
 readme = "README.md"
 authors = [
-    { name = "Giorgi Merebashvili", email = "mereba2627@gmail.com" }
+    { name = "Giorgi Merebashvili", email = "mereba2627@gmail.com" },
+    { name = "Davit Neberidze", email = "d.neberidze23@sangu.edu.ge" },
 ]
-requires-python = ">=3.15"
+requires-python = ">=3.13"
 dependencies = [
     "fastapi[standard]>=0.162.0",
     "pydantic>=2.14.2",
