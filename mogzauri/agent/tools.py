@@ -1,4 +1,5 @@
 import json
+from datetime import date
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -124,7 +125,6 @@ def place_info(place: str) -> str:
     return f"{key.title()}: {note}"
 
 
-# --- travel_route: ავტორი დავით ნებერიძე ---
 
 _GEOCODE_NAMES = {
     "kazbegi": "Stepantsminda",
@@ -183,3 +183,29 @@ def travel_route(origin: str, destination: str) -> str:
     hours, rest = divmod(minutes, 60)
     duration = f"{hours} h {rest} min" if hours else f"{rest} min"
     return f"{label1} → {label2}: {km:.0f} km by car, about {duration} without stops"
+
+
+def georgian_holidays(start_date: str, end_date: str = "") -> str:
+    """Public holidays in Georgia between two dates (YYYY-MM-DD). Call this when the user asks about holidays or about specific travel dates."""
+    try:
+        start = date.fromisoformat(start_date.strip())
+        end = date.fromisoformat(end_date.strip()) if end_date.strip() else start
+    except ValueError:
+        return "ERROR: dates must look like 2026-05-26"
+    if end < start:
+        start, end = end, start
+    if (end - start).days > 366:
+        return "ERROR: date range is longer than one year"
+    found = []
+    for year in range(start.year, end.year + 1):
+        try:
+            holidays = _get_json(f"https://date.nager.at/api/v3/PublicHolidays/{year}/GE")
+        except RuntimeError as exc:
+            return f"ERROR: holiday lookup failed ({exc})"
+        for item in holidays:
+            day = date.fromisoformat(item["date"])
+            if start <= day <= end:
+                found.append(f"{day.isoformat()}: {item['localName']} ({item['name']})")
+    if not found:
+        return f"No public holidays in Georgia from {start.isoformat()} to {end.isoformat()}"
+    return "; ".join(found)

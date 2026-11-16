@@ -3,11 +3,12 @@ import { Streamdown } from "streamdown";
 import "streamdown/styles.css";
 
 const GREETING =
-  "Ask me about the weather, money, or places to visit in Georgia.";
+  "Ask me about the weather, exchange rates, driving times, or places to visit in Georgia.";
 
 const SUGGESTIONS = [
   "What's the weather in Tbilisi?",
   "How much is 100 USD in GEL?",
+  "How long is the drive from Tbilisi to Kazbegi?",
   "What should I see in Sighnaghi?",
 ];
 
@@ -229,10 +230,9 @@ export default function App() {
   return (
     <main className="app">
       <header className="top">
-        <div>
-          <p className="eyebrow">Travel assistant</p>
-          <h1>Mogzauri</h1>
-        </div>
+        <h1>
+          Mogzauri <span lang="ka">მოგზაური</span>
+        </h1>
         <button type="button" onClick={reset} disabled={busy}>
           New chat
         </button>
@@ -257,7 +257,6 @@ export default function App() {
               key={message.id}
               className={`bubble ${message.role}${message.error ? " error" : ""}`}
             >
-              <span className="who">{message.role === "user" ? "You" : "Mogzauri"}</span>
               <MessageBody message={message} />
             </article>
           ))}
@@ -278,6 +277,7 @@ export default function App() {
 
       {showSuggestions && (
         <div className="suggestions">
+          <span>Try</span>
           {SUGGESTIONS.map((prompt) => (
             <button key={prompt} type="button" onClick={() => send(prompt)}>
               {prompt}

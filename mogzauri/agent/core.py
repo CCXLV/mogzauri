@@ -5,7 +5,13 @@ from datetime import date
 
 import httpx
 
-from mogzauri.agent.tools import convert_money, get_weather, place_info, travel_route
+from mogzauri.agent.tools import (
+    convert_money,
+    georgian_holidays,
+    get_weather,
+    place_info,
+    travel_route,
+)
 
 MODEL = "openai/gpt-oss-120b"
 _URL = "https://api.groq.com/openai/v1/chat/completions"
@@ -13,16 +19,23 @@ _URL = "https://api.groq.com/openai/v1/chat/completions"
 INSTRUCTION = f"""You are Mogzauri, a helpful travel assistant for trips in Georgia (the country).
 Today is {date.today().isoformat()}.
 Use get_weather for weather, convert_money for exchange rates, place_info for the local guide,
-and travel_route for driving distance and time between places.
+travel_route for driving distance and time between places,
+and georgian_holidays for public holidays on the user's travel dates.
 A request may need several tools: call each one you need before answering.
-Never invent weather or exchange rates — call the tool. If a tool returns ERROR, tell the user honestly.
-Answer briefly and practically, in Markdown, in the same language the user writes in."""
+Never invent weather, exchange rates, distances, or holiday dates — call the tool. If a tool returns ERROR, tell the user honestly.
+Answer briefly and practically, in Markdown.
+Always reply in the language of the user's latest message: English question, English answer; Georgian question, Georgian answer.
+When writing Georgian, write natural everyday Georgian, not word-for-word translations of English phrases.
+Skip filler pleasantries. If the user thanks you, reply simply, e.g. "არაფრის!" or "სიამოვნებით!".
+Never write phrases like "გთხოვთ!" as a reply to thanks or "სიამაყით გეხმარებით".
+"""
 
 _FUNCTIONS = {
     "get_weather": get_weather,
     "convert_money": convert_money,
     "place_info": place_info,
     "travel_route": travel_route,
+    "georgian_holidays": georgian_holidays,
 }
 
 _TOOLS = [
@@ -78,6 +91,21 @@ _TOOLS = [
                     "destination": {"type": "string"},
                 },
                 "required": ["origin", "destination"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "georgian_holidays",
+            "description": "Public holidays in Georgia between two dates (YYYY-MM-DD). Use for holiday questions or to check the user's travel dates.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "start_date": {"type": "string"},
+                    "end_date": {"type": "string"},
+                },
+                "required": ["start_date"],
             },
         },
     },
@@ -187,3 +215,4 @@ async def stream_reply(messages: list[dict], api_key: str) -> AsyncIterator[str]
                     "content": result,
                 }
             )
+    yield "I could not finish this request in a few steps. Please ask a narrower question."
