@@ -122,3 +122,64 @@ def place_info(place: str) -> str:
         known = ", ".join(sorted(_PLACES))
         return f"ERROR: no local guide entry for {place.strip()}. Known places: {known}"
     return f"{key.title()}: {note}"
+
+
+# --- travel_route: ავტორი დავით ნებერიძე ---
+
+_GEOCODE_NAMES = {
+    "kazbegi": "Stepantsminda",
+    "ყაზბეგი": "Stepantsminda",
+    "სტეფანწმინდა": "Stepantsminda",
+    "თბილისი": "Tbilisi",
+    "ბათუმი": "Batumi",
+    "მესტია": "Mestia",
+    "ქუთაისი": "Kutaisi",
+    "მცხეთა": "Mtskheta",
+    "სიღნაღი": "Sighnaghi",
+    "ბორჯომი": "Borjomi",
+    "უშგული": "Ushguli",
+    "ზუგდიდი": "Zugdidi",
+    "გუდაური": "Gudauri",
+    "ბაკურიანი": "Bakuriani",
+    "თელავი": "Telavi",
+}
+
+
+def _locate(name: str) -> tuple[float, float, str]:
+    query_name = _GEOCODE_NAMES.get(name.casefold(), name)
+    query = urllib.parse.urlencode({"name": query_name, "count": 1})
+    found = _get_json(f"https://geocoding-api.open-meteo.com/v1/search?{query}")
+    results = found.get("results") or []
+    if not results:
+        raise LookupError(name)
+    place = results[0]
+    return place["latitude"], place["longitude"], place.get("name", query_name)
+
+
+def travel_route(origin: str, destination: str) -> str:
+    """Driving distance and time between two places. Call this for any 'how far / how long to get there' question instead of guessing."""
+    start, end = origin.strip(), destination.strip()
+    if not start or not end:
+        return "ERROR: origin and destination are required"
+    try:
+        lat1, lon1, label1 = _locate(start)
+        lat2, lon2, label2 = _locate(end)
+    except LookupError as exc:
+        return f"ERROR: no location found for {exc}"
+    except RuntimeError as exc:
+        return f"ERROR: location lookup failed ({exc})"
+    try:
+        data = _get_json(
+            f"https://router.project-osrm.org/route/v1/driving/"
+            f"{lon1},{lat1};{lon2},{lat2}?overview=false"
+        )
+    except RuntimeError as exc:
+        return f"ERROR: route lookup failed ({exc})"
+    routes = data.get("routes") or []
+    if data.get("code") != "Ok" or not routes:
+        return f"ERROR: no driving route from {label1} to {label2}"
+    km = routes[0]["distance"] / 1000
+    minutes = round(routes[0]["duration"] / 60)
+    hours, rest = divmod(minutes, 60)
+    duration = f"{hours} h {rest} min" if hours else f"{rest} min"
+    return f"{label1} → {label2}: {km:.0f} km by car, about {duration} without stops"

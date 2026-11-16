@@ -5,14 +5,16 @@ from datetime import date
 
 import httpx
 
-from mogzauri.agent.tools import convert_money, get_weather, place_info
+from mogzauri.agent.tools import convert_money, get_weather, place_info, travel_route
 
 MODEL = "openai/gpt-oss-120b"
 _URL = "https://api.groq.com/openai/v1/chat/completions"
 
 INSTRUCTION = f"""You are Mogzauri, a helpful travel assistant for trips in Georgia (the country).
 Today is {date.today().isoformat()}.
-Use get_weather for weather, convert_money for exchange rates, and place_info for the local guide.
+Use get_weather for weather, convert_money for exchange rates, place_info for the local guide,
+and travel_route for driving distance and time between places.
+A request may need several tools: call each one you need before answering.
 Never invent weather or exchange rates — call the tool. If a tool returns ERROR, tell the user honestly.
 Answer briefly and practically, in Markdown, in the same language the user writes in."""
 
@@ -20,6 +22,7 @@ _FUNCTIONS = {
     "get_weather": get_weather,
     "convert_money": convert_money,
     "place_info": place_info,
+    "travel_route": travel_route,
 }
 
 _TOOLS = [
@@ -60,6 +63,21 @@ _TOOLS = [
                 "type": "object",
                 "properties": {"place": {"type": "string"}},
                 "required": ["place"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "travel_route",
+            "description": "Driving distance and time between two places. Call this instead of guessing.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "origin": {"type": "string"},
+                    "destination": {"type": "string"},
+                },
+                "required": ["origin", "destination"],
             },
         },
     },
