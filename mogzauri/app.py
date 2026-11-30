@@ -2,12 +2,12 @@ import asyncio
 import json
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from mogzauri.agent.core import INSTRUCTION, stream_reply
+from mogzauri.agent.core import instruction, stream_reply
 from mogzauri.config import Settings
 
 APP_NAME = "mogzauri"
@@ -29,21 +29,11 @@ class ChatRequest(BaseModel):
     user_id: str = Field(default="guest", min_length=1, max_length=80)
 
 
-def _api_key() -> str:
-    api_key = Settings().groq.API_KEY.strip()
-    if not api_key:
-        raise HTTPException(
-            status_code=503,
-            detail="Set GROQ__API_KEY in .env before chatting.",
-        )
-    return api_key
-
-
 def _history(user_id: str, session_id: str) -> list[dict]:
     key = (user_id, session_id)
     history = _sessions.get(key)
     if history is None:
-        history = [{"role": "system", "content": INSTRUCTION}]
+        history = [{"role": "system", "content": instruction()}]
         _sessions[key] = history
     return history
 
@@ -64,7 +54,7 @@ def health() -> dict[str, str]:
 
 @app.post("/chat")
 async def chat(body: ChatRequest) -> StreamingResponse:
-    api_key = _api_key()
+    llm = Settings().llm
     session_id = body.session_id or uuid4().hex
     history = _history(body.user_id, session_id)
     history.append({"role": "user", "content": body.message})
@@ -73,8 +63,8 @@ async def chat(body: ChatRequest) -> StreamingResponse:
         reply = ""
         yield _sse({"type": "session", "session_id": session_id})
         try:
-            async with asyncio.timeout(45):
-                async for text in stream_reply(history, api_key):
+            async with asyncio.timeout(llm.TIMEOUT):
+                async for text in stream_reply(history, llm):
                     reply += text
                     yield _sse({"type": "delta", "text": text})
         except TimeoutError:

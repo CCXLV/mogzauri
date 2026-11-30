@@ -125,7 +125,6 @@ def place_info(place: str) -> str:
     return f"{key.title()}: {note}"
 
 
-
 _GEOCODE_NAMES = {
     "kazbegi": "Stepantsminda",
     "ყაზბეგი": "Stepantsminda",
@@ -157,51 +156,95 @@ def _locate(name: str) -> tuple[float, float, str]:
 
 
 def travel_route(origin: str, destination: str) -> str:
-    """Driving distance and time between two places. Call this for any 'how far / how long to get there' question instead of guessing."""
+    """travel_route: driving distance and time between two places.
+
+    Looks up both places with Open-Meteo geocoding and asks the public OSRM
+    router for the fastest car route. Georgian place names such as
+    "ყაზბეგი" are accepted. Call this for any "how far" or "how long to get
+    there" question instead of guessing.
+
+    Args:
+        origin: Where the trip starts, e.g. "Tbilisi" or "თბილისი".
+        destination: Where the trip ends, e.g. "Kazbegi".
+
+    Returns:
+        One line such as "Tbilisi → Stepantsminda: 155 km by car, about
+        2 h 35 min without stops", or a line starting with "ERROR:" when an
+        input is empty, a place is not found, the two places are the same,
+        there is no road between them, or the network request fails.
+    """
+    if not isinstance(origin, str) or not isinstance(destination, str):
+        return "ERROR: origin and destination must be place names as text"
     start, end = origin.strip(), destination.strip()
     if not start or not end:
-        return "ERROR: origin and destination are required"
+        return "ERROR: origin and destination are required. Ask the user where the trip starts and ends."
     try:
         lat1, lon1, label1 = _locate(start)
         lat2, lon2, label2 = _locate(end)
     except LookupError as exc:
-        return f"ERROR: no location found for {exc}"
+        return f"ERROR: no location found for {exc}. Check the spelling or try a nearby town."
     except RuntimeError as exc:
-        return f"ERROR: location lookup failed ({exc})"
+        return f"ERROR: location lookup failed, the service may be unreachable ({exc})"
+    if (round(lat1, 3), round(lon1, 3)) == (round(lat2, 3), round(lon2, 3)):
+        return f"ERROR: {label1} and {label2} are the same place"
     try:
         data = _get_json(
             f"https://router.project-osrm.org/route/v1/driving/"
             f"{lon1},{lat1};{lon2},{lat2}?overview=false"
         )
     except RuntimeError as exc:
-        return f"ERROR: route lookup failed ({exc})"
+        return f"ERROR: route lookup failed, the service may be unreachable ({exc})"
     routes = data.get("routes") or []
     if data.get("code") != "Ok" or not routes:
         return f"ERROR: no driving route from {label1} to {label2}"
-    km = routes[0]["distance"] / 1000
-    minutes = round(routes[0]["duration"] / 60)
+    km = routes[0].get("distance", 0) / 1000
+    minutes = round(routes[0].get("duration", 0) / 60)
+    if km <= 0:
+        return f"ERROR: the route service returned an empty route from {label1} to {label2}"
     hours, rest = divmod(minutes, 60)
     duration = f"{hours} h {rest} min" if hours else f"{rest} min"
     return f"{label1} → {label2}: {km:.0f} km by car, about {duration} without stops"
 
 
 def georgian_holidays(start_date: str, end_date: str = "") -> str:
-    """Public holidays in Georgia between two dates (YYYY-MM-DD). Call this when the user asks about holidays or about specific travel dates."""
+    """georgian_holidays: public holidays in Georgia within a date range.
+
+    Reads the official public holiday list for Georgia from the Nager.Date
+    API. Call this when the user asks about holidays or names travel dates,
+    since banks and offices close and roads get busy on these days.
+
+    Args:
+        start_date: First day of the range, in YYYY-MM-DD format.
+        end_date: Last day of the range, in YYYY-MM-DD format. Optional;
+            when empty, only start_date is checked. The range may not be
+            longer than one year.
+
+    Returns:
+        Holidays separated by "; ", each as "2026-05-26: დამოუკიდებლობის დღე
+        (Independence Day)"; or "No public holidays in Georgia from ... to
+        ..."; or a line starting with "ERROR:" when a date is badly
+        formatted, the range is too long, or the network request fails.
+    """
+    if not isinstance(start_date, str) or not isinstance(end_date or "", str):
+        return "ERROR: dates must be text in YYYY-MM-DD format, e.g. 2026-05-26"
+    end_date = end_date or ""
     try:
         start = date.fromisoformat(start_date.strip())
         end = date.fromisoformat(end_date.strip()) if end_date.strip() else start
     except ValueError:
-        return "ERROR: dates must look like 2026-05-26"
+        return "ERROR: dates must be in YYYY-MM-DD format, e.g. 2026-05-26"
     if end < start:
         start, end = end, start
     if (end - start).days > 366:
-        return "ERROR: date range is longer than one year"
+        return "ERROR: date range is longer than one year. Ask the user for a shorter range."
     found = []
     for year in range(start.year, end.year + 1):
         try:
             holidays = _get_json(f"https://date.nager.at/api/v3/PublicHolidays/{year}/GE")
         except RuntimeError as exc:
-            return f"ERROR: holiday lookup failed ({exc})"
+            return f"ERROR: holiday lookup failed, the service may be unreachable ({exc})"
+        if not isinstance(holidays, list) or not holidays:
+            return f"ERROR: the holiday service returned no data for {year}"
         for item in holidays:
             day = date.fromisoformat(item["date"])
             if start <= day <= end:

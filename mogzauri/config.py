@@ -2,8 +2,10 @@ from pydantic import BaseModel
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-class GroqConfig(BaseModel):
-    API_KEY: str
+class LLMConfig(BaseModel):
+    BASE_URL: str = "http://127.0.0.1:11434/v1"
+    MODEL: str = "hf.co/Qwen/Qwen2.5-3B-Instruct-GGUF:Q4_K_M"
+    TIMEOUT: float = 180
 
 
 class Settings(BaseSettings):
@@ -14,4 +16,4 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "Mogzauri"
-    groq: GroqConfig
+    llm: LLMConfig = LLMConfig()

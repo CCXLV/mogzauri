@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import json
 from collections.abc import AsyncIterator
 from datetime import date
@@ -12,23 +13,29 @@ from mogzauri.agent.tools import (
     place_info,
     travel_route,
 )
+from mogzauri.config import LLMConfig
 
-MODEL = "openai/gpt-oss-120b"
-_URL = "https://api.groq.com/openai/v1/chat/completions"
+MAX_STEPS = 5
 
-INSTRUCTION = f"""You are Mogzauri, a helpful travel assistant for trips in Georgia (the country).
-Today is {date.today().isoformat()}.
+
+def instruction() -> str:
+    today = date.today()
+    return f"""You are Mogzauri, a helpful travel assistant for trips in Georgia (the country).
+Today is {today.isoformat()} ({today.strftime("%A")}).
 Use get_weather for weather, convert_money for exchange rates, place_info for the local guide,
 travel_route for driving distance and time between places,
 and georgian_holidays for public holidays on the user's travel dates.
 A request may need several tools: call each one you need before answering.
-Never invent weather, exchange rates, distances, or holiday dates — call the tool. If a tool returns ERROR, tell the user honestly.
+Never invent weather, exchange rates, distances, or holiday dates — call the tool.
+If a tool returns ERROR, read it: fix the arguments and call the tool again if you can, otherwise tell the user honestly what went wrong.
+If no tool fits the request, answer from general knowledge only for general travel advice, and say that you have no live data for it.
 Answer briefly and practically, in Markdown.
 Always reply in the language of the user's latest message: English question, English answer; Georgian question, Georgian answer.
 When writing Georgian, write natural everyday Georgian, not word-for-word translations of English phrases.
 Skip filler pleasantries. If the user thanks you, reply simply, e.g. "არაფრის!" or "სიამოვნებით!".
 Never write phrases like "გთხოვთ!" as a reply to thanks or "სიამაყით გეხმარებით".
 """
+
 
 _FUNCTIONS = {
     "get_weather": get_weather,
@@ -46,7 +53,9 @@ _TOOLS = [
             "description": "Current weather for a city. Call this for any weather question instead of guessing.",
             "parameters": {
                 "type": "object",
-                "properties": {"city": {"type": "string"}},
+                "properties": {
+                    "city": {"type": "string", "description": "City name, e.g. Tbilisi or Batumi"},
+                },
                 "required": ["city"],
             },
         },
@@ -59,9 +68,9 @@ _TOOLS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "amount": {"type": "number"},
-                    "from_currency": {"type": "string"},
-                    "to_currency": {"type": "string"},
+                    "amount": {"type": "number", "description": "Amount of money to convert, e.g. 100"},
+                    "from_currency": {"type": "string", "description": "3-letter ISO code to convert from, e.g. USD"},
+                    "to_currency": {"type": "string", "description": "3-letter ISO code to convert to, e.g. GEL"},
                 },
                 "required": ["amount", "from_currency", "to_currency"],
             },
@@ -74,7 +83,9 @@ _TOOLS = [
             "description": "Short local guide for a well-known place in Georgia.",
             "parameters": {
                 "type": "object",
-                "properties": {"place": {"type": "string"}},
+                "properties": {
+                    "place": {"type": "string", "description": "Place in Georgia, e.g. Kazbegi or Sighnaghi"},
+                },
                 "required": ["place"],
             },
         },
@@ -87,8 +98,8 @@ _TOOLS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "origin": {"type": "string"},
-                    "destination": {"type": "string"},
+                    "origin": {"type": "string", "description": "Where the trip starts, e.g. Tbilisi"},
+                    "destination": {"type": "string", "description": "Where the trip ends, e.g. Kazbegi"},
                 },
                 "required": ["origin", "destination"],
             },
@@ -102,8 +113,8 @@ _TOOLS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "start_date": {"type": "string"},
-                    "end_date": {"type": "string"},
+                    "start_date": {"type": "string", "description": "First day, YYYY-MM-DD"},
+                    "end_date": {"type": "string", "description": "Last day, YYYY-MM-DD; omit for a single day"},
                 },
                 "required": ["start_date"],
             },
@@ -112,70 +123,90 @@ _TOOLS = [
 ]
 
 
+def _usage(name: str) -> str:
+    params = ", ".join(inspect.signature(_FUNCTIONS[name]).parameters)
+    return f"{name}({params})"
+
+
 def _run_tool(name: str, arguments: str) -> str:
     function = _FUNCTIONS.get(name)
     if function is None:
-        return f"ERROR: unknown tool {name}"
+        known = ", ".join(_FUNCTIONS)
+        return f"ERROR: there is no tool called {name!r}. Available tools: {known}."
     try:
         payload = json.loads(arguments or "{}")
     except json.JSONDecodeError:
-        return "ERROR: tool arguments were not valid JSON"
+        return f"ERROR: the arguments were not valid JSON. Call it again as {_usage(name)} with a JSON object."
+    if not isinstance(payload, dict):
+        return f"ERROR: the arguments must be a JSON object. Call it again as {_usage(name)}."
+    try:
+        inspect.signature(function).bind(**payload)
+    except TypeError as exc:
+        return f"ERROR: wrong arguments ({exc}). Call it again as {_usage(name)}."
     try:
         return str(function(**payload))
-    except TypeError as exc:
-        return f"ERROR: {exc}"
+    except Exception as exc:
+        return f"ERROR: {name} failed unexpectedly ({type(exc).__name__}: {exc})"
 
 
-async def _stream(messages: list[dict], api_key: str) -> AsyncIterator[dict]:
-    async with (
-        httpx.AsyncClient(timeout=40) as client,
-        client.stream(
-            "POST",
-            _URL,
-            headers={"Authorization": f"Bearer {api_key}"},
-            json={
-                "model": MODEL,
-                "messages": messages,
-                "tools": _TOOLS,
-                "stream": True,
-            },
-        ) as response,
-    ):
-        if response.status_code >= 400:
-            detail = (await response.aread()).decode(errors="replace")[:300]
-            raise RuntimeError(detail or f"Groq returned {response.status_code}")
-        async for line in response.aiter_lines():
-            if not line.startswith("data:"):
-                continue
-            data = line.removeprefix("data:").strip()
-            if data == "[DONE]":
-                break
-            chunk = json.loads(data)
-            if chunk.get("error"):
-                message = chunk["error"].get("message", "Groq request failed")
-                raise RuntimeError(message)
-            choices = chunk.get("choices") or []
-            if not choices:
-                continue
-            delta = choices[0].get("delta") or {}
-            if delta.get("content"):
-                yield {"kind": "text", "text": delta["content"]}
-            for call in delta.get("tool_calls") or []:
-                yield {"kind": "tool", "call": call}
+async def _stream(messages: list[dict], llm: LLMConfig) -> AsyncIterator[dict]:
+    url = llm.BASE_URL.rstrip("/") + "/chat/completions"
+    try:
+        async with (
+            httpx.AsyncClient(timeout=llm.TIMEOUT) as client,
+            client.stream(
+                "POST",
+                url,
+                json={
+                    "model": llm.MODEL,
+                    "messages": messages,
+                    "tools": _TOOLS,
+                    "stream": True,
+                },
+            ) as response,
+        ):
+            if response.status_code >= 400:
+                detail = (await response.aread()).decode(errors="replace")[:300]
+                raise RuntimeError(detail or f"the model server returned {response.status_code}")
+            async for line in response.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                data = line.removeprefix("data:").strip()
+                if data == "[DONE]":
+                    break
+                chunk = json.loads(data)
+                if chunk.get("error"):
+                    message = chunk["error"].get("message", "the model request failed")
+                    raise RuntimeError(message)
+                choices = chunk.get("choices") or []
+                if not choices:
+                    continue
+                delta = choices[0].get("delta") or {}
+                if delta.get("content"):
+                    yield {"kind": "text", "text": delta["content"]}
+                for call in delta.get("tool_calls") or []:
+                    yield {"kind": "tool", "call": call}
+    except httpx.ConnectError as exc:
+        raise RuntimeError(
+            f"cannot reach the local model at {llm.BASE_URL}. Start Ollama and pull {llm.MODEL}."
+        ) from exc
+    except httpx.ReadTimeout as exc:
+        raise RuntimeError("the local model took too long to answer") from exc
 
 
-async def stream_reply(messages: list[dict], api_key: str) -> AsyncIterator[str]:
-    for _ in range(4):
+async def stream_reply(messages: list[dict], llm: LLMConfig) -> AsyncIterator[str]:
+    seen: set[tuple[str, str]] = set()
+    for _ in range(MAX_STEPS):
         text = ""
         calls: dict[int, dict[str, str]] = {}
-        async for event in _stream(messages, api_key):
+        async for event in _stream(messages, llm):
             if event["kind"] == "text":
                 text += event["text"]
                 yield event["text"]
                 continue
             call = event["call"]
             slot = calls.setdefault(
-                call.get("index", 0),
+                call.get("index", len(calls)),
                 {"id": "", "name": "", "arguments": ""},
             )
             if call.get("id"):
@@ -189,25 +220,30 @@ async def stream_reply(messages: list[dict], api_key: str) -> AsyncIterator[str]
         for index, slot in calls.items():
             if not slot["id"]:
                 slot["id"] = f"call_{index}"
-        assistant: dict = {
-            "role": "assistant",
-            "tool_calls": [
-                {
-                    "id": slot["id"],
-                    "type": "function",
-                    "function": {
-                        "name": slot["name"],
-                        "arguments": slot["arguments"],
-                    },
-                }
-                for slot in calls.values()
-            ],
-        }
-        if text:
-            assistant["content"] = text
-        messages.append(assistant)
+        messages.append(
+            {
+                "role": "assistant",
+                "content": text,
+                "tool_calls": [
+                    {
+                        "id": slot["id"],
+                        "type": "function",
+                        "function": {
+                            "name": slot["name"],
+                            "arguments": slot["arguments"],
+                        },
+                    }
+                    for slot in calls.values()
+                ],
+            }
+        )
         for slot in calls.values():
-            result = await asyncio.to_thread(_run_tool, slot["name"], slot["arguments"])
+            key = (slot["name"], slot["arguments"])
+            if key in seen:
+                result = "ERROR: you already called this tool with the same arguments. Use the earlier result and answer the user."
+            else:
+                seen.add(key)
+                result = await asyncio.to_thread(_run_tool, slot["name"], slot["arguments"])
             messages.append(
                 {
                     "role": "tool",
