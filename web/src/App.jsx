@@ -23,21 +23,33 @@ function errorText(data) {
 }
 
 function MessageBody({ message }) {
-  if (message.role === "user" || message.error) {
+  if (message.role === "user") {
     return <p>{message.text}</p>;
   }
-  if (message.streaming && !message.text) {
-    return <p className="pending-line">Looking that up…</p>;
-  }
   return (
-    <Streamdown
-      className="markdown"
-      mode={message.streaming ? "streaming" : "static"}
-      isAnimating={Boolean(message.streaming)}
-      animated
-    >
-      {message.text}
-    </Streamdown>
+    <>
+      {message.toolCalls?.length > 0 && (
+        <ul className="tool-calls" aria-label="Tool calls">
+          {message.toolCalls.map((call, index) => (
+            <li key={`${call}-${index}`}>{call}</li>
+          ))}
+        </ul>
+      )}
+      {message.error ? (
+        <p>{message.text}</p>
+      ) : message.streaming && !message.text ? (
+        <p className="pending-line">Looking that up…</p>
+      ) : (
+        <Streamdown
+          className="markdown"
+          mode={message.streaming ? "streaming" : "static"}
+          isAnimating={Boolean(message.streaming)}
+          animated
+        >
+          {message.text}
+        </Streamdown>
+      )}
+    </>
   );
 }
 
@@ -174,6 +186,10 @@ export default function App() {
           sessionRef.current = event.session_id;
         } else if (event.type === "delta") {
           updateMessage(assistantId, (item) => ({ text: item.text + event.text }));
+        } else if (event.type === "tool_call") {
+          updateMessage(assistantId, (item) => ({
+            toolCalls: [...(item.toolCalls ?? []), event.text],
+          }));
         } else if (event.type === "error") {
           updateMessage(assistantId, (item) =>
             item.text
@@ -198,7 +214,7 @@ export default function App() {
     setMessages((current) => [
       ...current,
       { id: nextId++, role: "user", text: message },
-      { id: assistantId, role: "assistant", text: "", streaming: true },
+      { id: assistantId, role: "assistant", text: "", toolCalls: [], streaming: true },
     ]);
     setBusy(true);
     try {

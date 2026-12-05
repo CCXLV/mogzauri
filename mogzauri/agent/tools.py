@@ -1,4 +1,5 @@
 import json
+import math
 from datetime import date
 import urllib.error
 import urllib.parse
@@ -52,28 +53,40 @@ def _get_json(url: str) -> dict:
     try:
         with urllib.request.urlopen(request, timeout=8) as response:
             return json.load(response)
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+    except (
+        urllib.error.URLError,
+        TimeoutError,
+        json.JSONDecodeError,
+        UnicodeDecodeError,
+    ) as exc:
         raise RuntimeError(str(exc)) from exc
 
 
 def get_weather(city: str) -> str:
-    """Current weather for a city. Call this for any weather question instead of guessing."""
+    """Get the current weather for a city.
+
+    Args:
+        city: City name, in English or Georgian, e.g. "Batumi" or "ბათუმი".
+
+    Returns:
+        Current temperature, conditions, and wind speed, or an "ERROR:"
+        message when the city is missing, not found, or the service is unavailable.
+    """
+    if not isinstance(city, str):
+        return "ERROR: city must be a place name as text"
     name = city.strip()
     if not name:
         return "ERROR: city is empty"
-    query = urllib.parse.urlencode({"name": name, "count": 1})
     try:
-        found = _get_json(f"https://geocoding-api.open-meteo.com/v1/search?{query}")
-    except RuntimeError as exc:
-        return f"ERROR: weather lookup failed ({exc})"
-    results = found.get("results") or []
-    if not results:
+        latitude, longitude, label = _locate(name)
+    except LookupError:
         return f"ERROR: no weather location found for {name}"
-    place = results[0]
+    except RuntimeError as exc:
+        return f"ERROR: weather lookup failed, the service may be unavailable ({exc})"
     forecast_query = urllib.parse.urlencode(
         {
-            "latitude": place["latitude"],
-            "longitude": place["longitude"],
+            "latitude": latitude,
+            "longitude": longitude,
             "current": "temperature_2m,weather_code,wind_speed_10m",
         }
     )
@@ -81,23 +94,57 @@ def get_weather(city: str) -> str:
         forecast = _get_json(f"https://api.open-meteo.com/v1/forecast?{forecast_query}")
     except RuntimeError as exc:
         return f"ERROR: weather lookup failed ({exc})"
+    if not isinstance(forecast, dict) or not forecast:
+        return "ERROR: the weather service returned an empty or invalid response"
     current = forecast.get("current") or {}
-    code = int(current.get("weather_code", -1))
+    if not isinstance(current, dict):
+        return "ERROR: the weather service returned no current conditions"
+    temperature = current.get("temperature_2m")
+    wind_speed = current.get("wind_speed_10m")
+    if temperature is None or wind_speed is None or current.get("weather_code") is None:
+        return "ERROR: the weather service returned incomplete current conditions"
+    try:
+        temperature = float(temperature)
+        wind_speed = float(wind_speed)
+        code = int(current["weather_code"])
+    except (TypeError, ValueError, OverflowError):
+        return "ERROR: the weather service returned invalid current conditions"
+    if not math.isfinite(temperature) or not math.isfinite(wind_speed):
+        return "ERROR: the weather service returned invalid current conditions"
     condition = _WEATHER.get(code, f"code {code}")
-    label = place.get("name", name)
-    country = place.get("country")
-    where = f"{label}, {country}" if country else label
-    return (
-        f"{where}: {current.get('temperature_2m')}°C, {condition}, "
-        f"wind {current.get('wind_speed_10m')} km/h"
-    )
+    return f"{label}: {temperature:g}°C, {condition}, wind {wind_speed:g} km/h"
 
 
 def convert_money(amount: float, from_currency: str, to_currency: str) -> str:
-    """Convert money with a live rate. Use ISO codes such as USD, EUR, or GEL. Call this instead of guessing a rate."""
+    """Convert a positive amount using a live exchange rate.
+
+    Args:
+        amount: Positive numeric amount to convert, e.g. 100.
+        from_currency: Three-letter ISO currency code, e.g. "USD".
+        to_currency: Three-letter ISO currency code, e.g. "GEL".
+
+    Returns:
+        The converted amount and rate, or an "ERROR:" message when an
+        argument is invalid or the exchange-rate service is unavailable.
+    """
+    if isinstance(amount, bool) or not isinstance(amount, (int, float)):
+        return "ERROR: amount must be a number above 0"
+    try:
+        amount = float(amount)
+    except OverflowError:
+        return "ERROR: amount must be a finite number above 0"
+    if not math.isfinite(amount) or amount <= 0:
+        return "ERROR: amount must be a finite number above 0"
+    if not isinstance(from_currency, str) or not isinstance(to_currency, str):
+        return "ERROR: currency codes must be 3-letter text, for example USD or GEL"
     source = from_currency.strip().upper()
     target = to_currency.strip().upper()
-    if len(source) != 3 or len(target) != 3 or not source.isalpha() or not target.isalpha():
+    if (
+        len(source) != 3
+        or len(target) != 3
+        or not source.isalpha()
+        or not target.isalpha()
+    ):
         return "ERROR: currency codes must be 3 letters, for example USD or GEL"
     if source == target:
         return f"{amount:g} {source} = {amount:g} {target}"
@@ -105,17 +152,42 @@ def convert_money(amount: float, from_currency: str, to_currency: str) -> str:
         data = _get_json(f"https://open.er-api.com/v6/latest/{source}")
     except RuntimeError as exc:
         return f"ERROR: conversion failed ({exc})"
+    if not isinstance(data, dict) or not data:
+        return "ERROR: the exchange-rate service returned an empty or invalid response"
     if data.get("result") != "success":
         return f"ERROR: conversion failed ({data.get('error-type', 'unknown')})"
-    rate = (data.get("rates") or {}).get(target)
+    rates = data.get("rates")
+    if not isinstance(rates, dict):
+        return "ERROR: the exchange-rate service returned no rates"
+    rate = rates.get(target)
     if rate is None:
         return f"ERROR: no rate for {target}"
-    converted = amount * float(rate)
-    return f"{amount:g} {source} = {converted:.2f} {target} (rate {float(rate):.4f})"
+    try:
+        rate = float(rate)
+    except (TypeError, ValueError, OverflowError):
+        return f"ERROR: the exchange-rate service returned an invalid rate for {target}"
+    if not math.isfinite(rate) or rate <= 0:
+        return f"ERROR: the exchange-rate service returned an invalid rate for {target}"
+    converted = amount * rate
+    if not math.isfinite(converted):
+        return "ERROR: the converted amount is outside the supported numeric range"
+    return f"{amount:g} {source} = {converted:.2f} {target} (rate {rate:.4f})"
 
 
 def place_info(place: str) -> str:
-    """Short local guide for a well-known place in Georgia. Use this before describing that place."""
+    """Get a short local guide for a well-known place in Georgia.
+
+    Args:
+        place: Place name, in English or Georgian, e.g. "Kazbegi" or "ყაზბეგი".
+
+    Returns:
+        A short practical guide, or an "ERROR:" message when the input is
+        empty or the place is not in the local guide.
+    """
+    if not isinstance(place, str):
+        return "ERROR: place must be a place name as text"
+    if not place.strip():
+        return "ERROR: place is empty"
     key = place.strip().casefold()
     key = _ALIASES.get(key, key)
     note = _PLACES.get(key)
@@ -148,11 +220,20 @@ def _locate(name: str) -> tuple[float, float, str]:
     query_name = _GEOCODE_NAMES.get(name.casefold(), name)
     query = urllib.parse.urlencode({"name": query_name, "count": 1})
     found = _get_json(f"https://geocoding-api.open-meteo.com/v1/search?{query}")
+    if not isinstance(found, dict) or not found:
+        raise RuntimeError("the location service returned an empty or invalid response")
     results = found.get("results") or []
     if not results:
         raise LookupError(name)
     place = results[0]
-    return place["latitude"], place["longitude"], place.get("name", query_name)
+    try:
+        latitude = float(place["latitude"])
+        longitude = float(place["longitude"])
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise RuntimeError("the location service returned invalid coordinates") from exc
+    if not math.isfinite(latitude) or not math.isfinite(longitude):
+        raise RuntimeError("the location service returned invalid coordinates")
+    return latitude, longitude, place.get("name", query_name)
 
 
 def travel_route(origin: str, destination: str) -> str:
@@ -240,9 +321,13 @@ def georgian_holidays(start_date: str, end_date: str = "") -> str:
     found = []
     for year in range(start.year, end.year + 1):
         try:
-            holidays = _get_json(f"https://date.nager.at/api/v3/PublicHolidays/{year}/GE")
+            holidays = _get_json(
+                f"https://date.nager.at/api/v3/PublicHolidays/{year}/GE"
+            )
         except RuntimeError as exc:
-            return f"ERROR: holiday lookup failed, the service may be unreachable ({exc})"
+            return (
+                f"ERROR: holiday lookup failed, the service may be unreachable ({exc})"
+            )
         if not isinstance(holidays, list) or not holidays:
             return f"ERROR: the holiday service returned no data for {year}"
         for item in holidays:

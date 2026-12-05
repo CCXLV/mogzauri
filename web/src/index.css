@@ -183,6 +183,19 @@ textarea:focus-visible {
   font-style: italic;
 }
 
+.tool-calls {
+  margin: 0 0 8px;
+  padding: 0;
+  color: var(--muted);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 0.82rem;
+  list-style: none;
+}
+
+.tool-calls li::before {
+  content: "→ ";
+}
+
 .markdown > :first-child {
   margin-top: 0;
 }

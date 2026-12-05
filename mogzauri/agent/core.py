@@ -54,7 +54,10 @@ _TOOLS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "city": {"type": "string", "description": "City name, e.g. Tbilisi or Batumi"},
+                    "city": {
+                        "type": "string",
+                        "description": "City name, e.g. Tbilisi or Batumi",
+                    },
                 },
                 "required": ["city"],
             },
@@ -68,9 +71,18 @@ _TOOLS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "amount": {"type": "number", "description": "Amount of money to convert, e.g. 100"},
-                    "from_currency": {"type": "string", "description": "3-letter ISO code to convert from, e.g. USD"},
-                    "to_currency": {"type": "string", "description": "3-letter ISO code to convert to, e.g. GEL"},
+                    "amount": {
+                        "type": "number",
+                        "description": "Amount of money to convert, e.g. 100",
+                    },
+                    "from_currency": {
+                        "type": "string",
+                        "description": "3-letter ISO code to convert from, e.g. USD",
+                    },
+                    "to_currency": {
+                        "type": "string",
+                        "description": "3-letter ISO code to convert to, e.g. GEL",
+                    },
                 },
                 "required": ["amount", "from_currency", "to_currency"],
             },
@@ -84,7 +96,10 @@ _TOOLS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "place": {"type": "string", "description": "Place in Georgia, e.g. Kazbegi or Sighnaghi"},
+                    "place": {
+                        "type": "string",
+                        "description": "Place in Georgia, e.g. Kazbegi or Sighnaghi",
+                    },
                 },
                 "required": ["place"],
             },
@@ -98,8 +113,14 @@ _TOOLS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "origin": {"type": "string", "description": "Where the trip starts, e.g. Tbilisi"},
-                    "destination": {"type": "string", "description": "Where the trip ends, e.g. Kazbegi"},
+                    "origin": {
+                        "type": "string",
+                        "description": "Where the trip starts, e.g. Tbilisi",
+                    },
+                    "destination": {
+                        "type": "string",
+                        "description": "Where the trip ends, e.g. Kazbegi",
+                    },
                 },
                 "required": ["origin", "destination"],
             },
@@ -113,8 +134,14 @@ _TOOLS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "start_date": {"type": "string", "description": "First day, YYYY-MM-DD"},
-                    "end_date": {"type": "string", "description": "Last day, YYYY-MM-DD; omit for a single day"},
+                    "start_date": {
+                        "type": "string",
+                        "description": "First day, YYYY-MM-DD",
+                    },
+                    "end_date": {
+                        "type": "string",
+                        "description": "Last day, YYYY-MM-DD; omit for a single day",
+                    },
                 },
                 "required": ["start_date"],
             },
@@ -126,6 +153,20 @@ _TOOLS = [
 def _usage(name: str) -> str:
     params = ", ".join(inspect.signature(_FUNCTIONS[name]).parameters)
     return f"{name}({params})"
+
+
+def _tool_call_label(name: str, arguments: str) -> str:
+    try:
+        payload = json.loads(arguments)
+    except json.JSONDecodeError:
+        return f"{name}({arguments})"
+    if not isinstance(payload, dict):
+        return f"{name}({arguments})"
+    values = ", ".join(
+        value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+        for value in payload.values()
+    )
+    return f"{name}({values})"
 
 
 def _run_tool(name: str, arguments: str) -> str:
@@ -167,7 +208,9 @@ async def _stream(messages: list[dict], llm: LLMConfig) -> AsyncIterator[dict]:
         ):
             if response.status_code >= 400:
                 detail = (await response.aread()).decode(errors="replace")[:300]
-                raise RuntimeError(detail or f"the model server returned {response.status_code}")
+                raise RuntimeError(
+                    detail or f"the model server returned {response.status_code}"
+                )
             async for line in response.aiter_lines():
                 if not line.startswith("data:"):
                     continue
@@ -194,7 +237,9 @@ async def _stream(messages: list[dict], llm: LLMConfig) -> AsyncIterator[dict]:
         raise RuntimeError("the local model took too long to answer") from exc
 
 
-async def stream_reply(messages: list[dict], llm: LLMConfig) -> AsyncIterator[str]:
+async def stream_reply(
+    messages: list[dict], llm: LLMConfig
+) -> AsyncIterator[dict[str, str]]:
     seen: set[tuple[str, str]] = set()
     for _ in range(MAX_STEPS):
         text = ""
@@ -202,7 +247,7 @@ async def stream_reply(messages: list[dict], llm: LLMConfig) -> AsyncIterator[st
         async for event in _stream(messages, llm):
             if event["kind"] == "text":
                 text += event["text"]
-                yield event["text"]
+                yield {"kind": "text", "text": event["text"]}
                 continue
             call = event["call"]
             slot = calls.setdefault(
@@ -238,12 +283,18 @@ async def stream_reply(messages: list[dict], llm: LLMConfig) -> AsyncIterator[st
             }
         )
         for slot in calls.values():
+            yield {
+                "kind": "tool_call",
+                "text": _tool_call_label(slot["name"], slot["arguments"]),
+            }
             key = (slot["name"], slot["arguments"])
             if key in seen:
                 result = "ERROR: you already called this tool with the same arguments. Use the earlier result and answer the user."
             else:
                 seen.add(key)
-                result = await asyncio.to_thread(_run_tool, slot["name"], slot["arguments"])
+                result = await asyncio.to_thread(
+                    _run_tool, slot["name"], slot["arguments"]
+                )
             messages.append(
                 {
                     "role": "tool",
@@ -251,4 +302,7 @@ async def stream_reply(messages: list[dict], llm: LLMConfig) -> AsyncIterator[st
                     "content": result,
                 }
             )
-    yield "I could not finish this request in a few steps. Please ask a narrower question."
+    yield {
+        "kind": "text",
+        "text": "I could not finish this request in a few steps. Please ask a narrower question.",
+    }

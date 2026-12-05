@@ -64,9 +64,12 @@ async def chat(body: ChatRequest) -> StreamingResponse:
         yield _sse({"type": "session", "session_id": session_id})
         try:
             async with asyncio.timeout(llm.TIMEOUT):
-                async for text in stream_reply(history, llm):
-                    reply += text
-                    yield _sse({"type": "delta", "text": text})
+                async for event in stream_reply(history, llm):
+                    if event["kind"] == "tool_call":
+                        yield _sse({"type": "tool_call", "text": event["text"]})
+                        continue
+                    reply += event["text"]
+                    yield _sse({"type": "delta", "text": event["text"]})
         except TimeoutError:
             yield _sse(
                 {
